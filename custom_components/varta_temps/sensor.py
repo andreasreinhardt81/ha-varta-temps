@@ -33,6 +33,23 @@ SENSORS = [
 ]
 
 
+def find_key_with_path(obj, target_key, path="data"):
+    """Sucht den Wert rekursiv und merkt sich den genauen JSON-Pfad."""
+    if isinstance(obj, dict):
+        if target_key in obj:
+            return obj[target_key], f'{path}["{target_key}"]'
+        for k, v in obj.items():
+            val, found_path = find_key_with_path(v, target_key, f'{path}["{k}"]')
+            if val is not None:
+                return val, found_path
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            val, found_path = find_key_with_path(item, target_key, f"{path}[{idx}]")
+            if val is not None:
+                return val, found_path
+    return None, None
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -40,36 +57,55 @@ async def async_setup_entry(
     username = entry.data[CONF_USERNAME]
     password = entry.data[CONF_PASSWORD]
 
+    login_url = f"http://{host}/cgi/login"
+    data_url = f"http://{host}/cgi/data"
+    payload = {"username": username, "password": password}
+
+    jar = aiohttp.CookieJar(unsafe=True)
+    timeout = aiohttp.ClientTimeout(total=10)
+    session = aiohttp.ClientSession(cookie_jar=jar, timeout=timeout)
+    entry.async_on_unload(session.close)
+
+    logged_paths = False
+
+    async def async_login():
+        async with session.post(login_url, data=payload) as resp:
+            resp.raise_for_status()
+
     async def async_update_data():
-        login_url = f"http://{host}/cgi/login"
-        data_url = f"http://{host}/cgi/data"
-        payload = {"username": username, "password": password}
-
-        jar = aiohttp.CookieJar(unsafe=True)
-        timeout = aiohttp.ClientTimeout(total=10)
-
+        nonlocal logged_paths
         try:
-            async with aiohttp.ClientSession(cookie_jar=jar, timeout=timeout) as session:
-                async with session.post(login_url, data=payload) as resp:
-                    resp.raise_for_status()
+            if len(jar) == 0:
+                await async_login()
 
-                async with session.get(data_url) as resp:
+            async with session.get(data_url) as resp:
+                if resp.status in (401, 403):
+                    await async_login()
+                    async with session.get(data_url) as retry_resp:
+                        retry_resp.raise_for_status()
+                        data = await retry_resp.json(content_type=None)
+                else:
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
 
-            # Direktzugriff auf die VARTA-Struktur (prüft Hauptebene oder 'pulse'-Unterobjekt)
-            root = data.get("pulse", data) if isinstance(data.get("pulse"), dict) and "bmAct" in data["pulse"] else data
-            inv_act = root.get("invAct", {})
-            bm_act = root.get("bmAct", {})
+            result = {}
+            found_paths = {}
 
-            return {
-                "tempAmbient_C": inv_act.get("tempAmbient_C"),
-                "tempIgbtHb_C": inv_act.get("tempIgbtHb_C"),
-                "modTemp1_C": bm_act.get("modTemp1_C"),
-                "modTemp2_C": bm_act.get("modTemp2_C"),
-            }
+            for key, _ in SENSORS:
+                val, path_str = find_key_with_path(data, key)
+                result[key] = val
+                if path_str:
+                    found_paths[key] = path_str
+
+            # Gibt die genauen Pfade einmalig nach dem Start als Warnung im Log aus
+            if not logged_paths and found_paths:
+                _LOGGER.warning("VARTA gefundene JSON-Pfade: %s", found_paths)
+                logged_paths = True
+
+            return result
 
         except Exception as err:
+            jar.clear()
             raise UpdateFailed(f"Fehler beim Abrufen der VARTA-Daten: {err}") from err
 
     coordinator = DataUpdateCoordinator(
