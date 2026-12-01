@@ -33,23 +33,6 @@ SENSORS = [
 ]
 
 
-def find_key_with_path(obj, target_key, path="data"):
-    """Sucht den Wert rekursiv und merkt sich den genauen JSON-Pfad."""
-    if isinstance(obj, dict):
-        if target_key in obj:
-            return obj[target_key], f'{path}["{target_key}"]'
-        for k, v in obj.items():
-            val, found_path = find_key_with_path(v, target_key, f'{path}["{k}"]')
-            if val is not None:
-                return val, found_path
-    elif isinstance(obj, list):
-        for idx, item in enumerate(obj):
-            val, found_path = find_key_with_path(item, target_key, f"{path}[{idx}]")
-            if val is not None:
-                return val, found_path
-    return None, None
-
-
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -66,14 +49,11 @@ async def async_setup_entry(
     session = aiohttp.ClientSession(cookie_jar=jar, timeout=timeout)
     entry.async_on_unload(session.close)
 
-    logged_paths = False
-
     async def async_login():
         async with session.post(login_url, data=payload) as resp:
             resp.raise_for_status()
 
     async def async_update_data():
-        nonlocal logged_paths
         try:
             if len(jar) == 0:
                 await async_login()
@@ -88,21 +68,16 @@ async def async_setup_entry(
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
 
-            result = {}
-            found_paths = {}
+            pulse = data.get("pulse", {})
+            inv_act = pulse.get("invAct", {})
+            bm_act = pulse.get("bmAct", {})
 
-            for key, _ in SENSORS:
-                val, path_str = find_key_with_path(data, key)
-                result[key] = val
-                if path_str:
-                    found_paths[key] = path_str
-
-            # Gibt die genauen Pfade einmalig nach dem Start als Warnung im Log aus
-            if not logged_paths and found_paths:
-                _LOGGER.warning("VARTA gefundene JSON-Pfade: %s", found_paths)
-                logged_paths = True
-
-            return result
+            return {
+                "tempAmbient_C": inv_act.get("tempAmbient_C"),
+                "tempIgbtHb_C": inv_act.get("tempIgbtHb_C"),
+                "modTemp1_C": bm_act.get("modTemp1_C"),
+                "modTemp2_C": bm_act.get("modTemp2_C"),
+            }
 
         except Exception as err:
             jar.clear()
