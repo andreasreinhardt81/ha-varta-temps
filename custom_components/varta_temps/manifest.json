@@ -1,0 +1,10 @@
+{
+  "domain": "varta_temps",
+  "name": "VARTA Pulse Temperaturen",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com",
+  "iot_class": "local_polling",
+  "requirements": ["aiohttp"],
+  "version": "1.0.0"
+}
