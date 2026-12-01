@@ -33,23 +33,6 @@ SENSORS = [
 ]
 
 
-def find_key_recursive(obj, target_key):
-    """Sucht einen Schlüssel egal auf welcher Ebene im JSON."""
-    if isinstance(obj, dict):
-        if target_key in obj:
-            return obj[target_key]
-        for value in obj.values():
-            result = find_key_recursive(value, target_key)
-            if result is not None:
-                return result
-    elif isinstance(obj, list):
-        for item in obj:
-            result = find_key_recursive(item, target_key)
-            if result is not None:
-                return result
-    return None
-
-
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -67,33 +50,24 @@ async def async_setup_entry(
 
         try:
             async with aiohttp.ClientSession(cookie_jar=jar, timeout=timeout) as session:
-                # 1. Login (Standard Form-Data)
                 async with session.post(login_url, data=payload) as resp:
-                    login_text = await resp.text()
-                    _LOGGER.warning("VARTA Login Status: %s | Cookies: %s", resp.status, len(jar))
+                    resp.raise_for_status()
 
-                # 2. Daten abrufen
                 async with session.get(data_url) as resp:
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
 
-            # Werte rekursiv suchen (egal wie tief sie verschachtelt sind)
-            result = {
-                "tempAmbient_C": find_key_recursive(data, "tempAmbient_C"),
-                "tempIgbtHb_C": find_key_recursive(data, "tempIgbtHb_C"),
-                "modTemp1_C": find_key_recursive(data, "modTemp1_C"),
-                "modTemp2_C": find_key_recursive(data, "modTemp2_C"),
+            # Direktzugriff auf die VARTA-Struktur (prüft Hauptebene oder 'pulse'-Unterobjekt)
+            root = data.get("pulse", data) if isinstance(data.get("pulse"), dict) and "bmAct" in data["pulse"] else data
+            inv_act = root.get("invAct", {})
+            bm_act = root.get("bmAct", {})
+
+            return {
+                "tempAmbient_C": inv_act.get("tempAmbient_C"),
+                "tempIgbtHb_C": inv_act.get("tempIgbtHb_C"),
+                "modTemp1_C": bm_act.get("modTemp1_C"),
+                "modTemp2_C": bm_act.get("modTemp2_C"),
             }
-
-            # Falls noch immer None, erste Ebene des JSONs ins Log schreiben
-            if result["modTemp1_C"] is None:
-                _LOGGER.warning(
-                    "VARTA JSON ohne Temperaturen empfangen. Hauptschlüssel: %s | Auszug: %s",
-                    list(data.keys()) if isinstance(data, dict) else type(data),
-                    str(data)[:300],
-                )
-
-            return result
 
         except Exception as err:
             raise UpdateFailed(f"Fehler beim Abrufen der VARTA-Daten: {err}") from err
